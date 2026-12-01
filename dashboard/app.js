@@ -1,4 +1,4 @@
-// Token Radar's dashboard (radar-2). Reads window.RADAR (written beside dashboard/
+// Token Radar's dashboard (radar-3). Reads window.RADAR (written beside dashboard/
 // by main.ts) and renders the ranked board, filters, sorting, a per-protocol detail
 // view with the model's own arithmetic, and the live-token view. No network: every
 // byte shown is in data.js. No protocol name is special-cased anywhere here.
@@ -31,9 +31,9 @@
 
   // The model in one function: the page recomputes a row from the snapshot figures
   // and checks the number board.json carries, so page code and board data agree.
-  // implied = round(TVL x category_multiple x growth x maturity x chains)
+  // implied = round(TVL x size_multiple x growth x maturity x chains)
   function impliedOf(row) {
-    return Math.max(1, Math.round(row.tvl_usd * row.category_multiple * row.growth_multiplier * row.maturity_multiplier * row.chain_multiplier));
+    return Math.max(1, Math.round(row.tvl_usd * row.size_multiple * row.growth_multiplier * row.maturity_multiplier * row.chain_multiplier));
   }
 
   function el(tag, attrs) {
@@ -112,7 +112,7 @@
 
   function headerFacts() {
     document.getElementById('snap-date').textContent = 'Snapshot ' + DATA.as_of;
-    document.getElementById('model-tag').textContent = DATA.model_version + ' model · overall live median x' + DATA.overall_multiple;
+    document.getElementById('model-tag').textContent = DATA.model_version + ' model · size curve slope ' + DATA.size_curve.slope.toFixed(2) + ' on ' + DATA.size_curve.comps + ' live comps';
     var facts = document.getElementById('facts');
     facts.textContent = '';
     var top = DATA.rows[0];
@@ -147,51 +147,35 @@
   }
 
   // The method section's numbers, filled from the same data the board renders:
-  // one row per category with its multiple, its live comparables and the weight
-  // they carry, plus the snapshot-level figures. This is the model's whole
-  // pricing table, in the open, so a reader can check any row's multiple.
+  // the size curve's own multiple at six TVL points, so a reader can check any
+  // row's multiple against the curve — plus the snapshot-level figures. This is
+  // the model's whole pricing table, in the open.
   function fillMethod() {
     var stats = document.getElementById('method-stats');
-    var holder = document.getElementById('cat-table');
-    var byCat = {};
-    DATA.rows.forEach(function (r) {
-      var c = r.category || 'Other';
-      if (!byCat[c]) byCat[c] = r;
-    });
-    var cats = Object.keys(byCat).sort(function (a, b) { return byCat[b].category_multiple - byCat[a].category_multiple; });
-    var outright = 0, shrunk = 0, flat = 0;
-    cats.forEach(function (c) {
-      var w = byCat[c].category_weight;
-      if (w >= 1) outright++;
-      else if (w > 0) shrunk++;
-      else flat++;
-    });
+    var holder = document.getElementById('curve-table');
+    var curve = DATA.size_curve;
     if (stats) {
-      stats.textContent = 'In this snapshot ' + DATA.live_comps + ' live-token protocols price the board: the overall live median is x' + DATA.overall_multiple + '; ' + outright + ' categor' + (outright === 1 ? 'y is' : 'ies are') + ' priced by their own median outright, ' + shrunk + ' by a shrinkage blend, and ' + flat + ' at the overall median for want of any live comparable.';
+      stats.textContent = 'In this snapshot ' + DATA.live_comps + ' live-token protocols price the board: log(market cap) = ' + curve.intercept.toFixed(2) + ' + ' + curve.slope.toFixed(2) + ' x log(TVL). The curve beats a flat multiple on every held-out test (leave-one-out x3.31 vs x4.94, walk-forward x3.04 vs x4.96 and x2.59 vs x4.85); category offsets were tested the same way and dropped because they lose on every test, and a shuffled-category placebo scores x6.00.';
     }
     if (!holder) return;
+    var points = [5000000, 50000000, 100000000, 500000000, 1000000000, 2500000000];
     var tbody = el('tbody');
-    cats.forEach(function (c) {
-      var r = byCat[c];
-      var rows = DATA.rows.filter(function (x) { return (x.category || 'Other') === c; }).length;
+    points.forEach(function (tvl) {
+      var mult = Math.exp(curve.intercept) * Math.pow(tvl, curve.slope - 1);
       tbody.appendChild(el('tr', null,
-        el('td', { text: c }),
-        el('td', { class: 'num', text: fmtMult(r.category_multiple) }),
-        el('td', { class: 'num', text: String(r.category_comps) }),
-        el('td', { class: 'num', text: r.category_weight.toFixed(2) }),
-        el('td', { class: 'num', text: String(rows) })
+        el('td', { class: 'num', text: fmtUsd(tvl) }),
+        el('td', { class: 'num', text: fmtMult(mult) }),
+        el('td', { class: 'num', text: fmtUsd(tvl * mult) })
       ));
     });
     holder.appendChild(el('div', { class: 'panel' },
       el('div', { class: 'table-wrap' },
         el('table', null,
-          el('caption', { text: 'Every category\u2019s multiple, its live comparables and the weight they carry. Weight 1.00 means the category median prices its rows outright; lower means the overall live median carries the rest.' }),
+          el('caption', { text: 'The size curve\u2019s multiple at six TVL points. The multiple falls as TVL grows — the market pays less per dollar of TVL for a bigger protocol — so a row\u2019s multiple is read off its own TVL, never off its category.' }),
           el('thead', null, el('tr', null,
-            el('th', { scope: 'col', text: 'Category' }),
-            el('th', { scope: 'col', text: 'Multiple' }),
-            el('th', { scope: 'col', text: 'Live comparables' }),
-            el('th', { scope: 'col', text: 'Weight' }),
-            el('th', { scope: 'col', text: 'Board rows' })
+            el('th', { scope: 'col', text: 'TVL' }),
+            el('th', { scope: 'col', text: 'Size multiple' }),
+            el('th', { scope: 'col', text: 'Implied value at that TVL' })
           )),
           tbody
         )
@@ -380,7 +364,7 @@
     return el('div', { class: 'panel' },
       el('div', { class: 'table-wrap' },
         el('table', null,
-          el('caption', { text: 'Token live: these protocols already trade, so their market cap is a fact, not a model. They are set aside from the pre-token ranking — and their market-cap / TVL ratios are what price the board.' }),
+          el('caption', { text: 'Token live: these protocols already trade, so their market cap is a fact, not a model. They are set aside from the pre-token ranking — and their market caps are what the size curve is fitted on.' }),
           el('thead', null, el('tr', null, el('th', { scope: 'col', text: 'Status' }), el('th', { scope: 'col', text: 'Protocol' }), el('th', { scope: 'col', text: 'TVL' }), el('th', { scope: 'col', text: '7d' }), el('th', { scope: 'col', text: 'Market cap' }), el('th', { scope: 'col', text: 'Token' }))),
           tbody
         )
@@ -408,11 +392,9 @@
       ));
     }
     var recomputed = impliedOf(row);
-    var catNote = row.category_weight >= 1
-      ? 'Category multiple is the median market-cap / TVL of ' + row.category_comps + ' live ' + (row.category || 'Other') + ' comparables in this snapshot — the category prices its own rows outright.'
-      : row.category_comps > 0
-        ? 'Category multiple is a shrinkage blend: ' + row.category_comps + ' live ' + (row.category || 'Other') + ' comparable' + (row.category_comps > 1 ? 's' : '') + ' carry weight ' + row.category_weight.toFixed(2) + ' and the rest of the weight goes to the overall live median of ' + DATA.live_comps + ' live protocols — a thin category keeps its own price instead of being priced flat.'
-        : 'No live ' + (row.category || 'Other') + ' comparable exists in this snapshot, so this row is priced at the overall live median (' + DATA.live_comps + ' live protocols).';
+    var curve = DATA.size_curve;
+    var refMult = Math.exp(curve.intercept) * Math.pow(50000000, curve.slope - 1);
+    var curveNote = 'Size multiple comes from the size curve fitted on ' + curve.comps + ' live-token protocols in this snapshot: log(market cap) = ' + curve.intercept.toFixed(2) + ' + ' + curve.slope.toFixed(2) + ' x log(TVL). A bigger TVL earns a lower multiple — the market pays less per dollar of TVL as a protocol grows — so this row prices at ' + fmtMult(row.size_multiple) + ' while a $50M protocol prices near ' + fmtMult(refMult) + '. The curve beats a flat multiple on every held-out test; category offsets were tested and dropped because they lose on every test.';
     var steps = (row.farm_steps || []).map(function (s) {
       var at = s.indexOf(' Cost: ');
       var action = at >= 0 ? s.slice(0, at) : s;
@@ -462,13 +444,13 @@
             el('h3', { text: 'Implied value — the arithmetic' }),
             el('div', { class: 'equation' },
               el('div', null, el('span', { text: 'TVL' }), el('b', { text: fmtUsd(row.tvl_usd) })),
-              el('div', null, el('span', { text: 'Category multiple' }), el('b', { text: fmtMult(row.category_multiple) })),
+              el('div', null, el('span', { text: 'Size multiple' }), el('b', { text: fmtMult(row.size_multiple) })),
               el('div', null, el('span', { text: 'Growth (' + fmtPct(row.change_7d) + ' over 7d)' }), el('b', { text: fmtMult(row.growth_multiplier) })),
               el('div', null, el('span', { text: 'Maturity (' + fmtAge(row.age_days) + ' with no token)' }), el('b', { text: fmtMult(row.maturity_multiplier) })),
               el('div', null, el('span', { text: 'Chains (' + (row.chains ? row.chains.length : 1) + ' chain' + ((row.chains && row.chains.length > 1) ? 's' : '') + ')' }), el('b', { text: fmtMult(row.chain_multiplier) })),
               el('div', { class: 'total' }, el('span', { text: 'Implied value = TVL x multiples' }), el('b', { text: fmtUsd(row.implied_value_usd) }))
             ),
-            el('p', { class: 'note', text: catNote }),
+            el('p', { class: 'note', text: curveNote }),
             el('p', { class: 'note', text: 'The page recomputes this row as ' + fmtUsd(recomputed) + (recomputed === row.implied_value_usd ? ' — the same number board.json carries.' : ' — which differs from the board; the data would be stale.') + ' Value / TVL is x' + row.value_tvl_ratio.toFixed(2) + '.' })
           ),
           el('section', { class: 'detail-box' },

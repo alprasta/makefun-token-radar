@@ -10,7 +10,7 @@
 <div class="shell">
 <header class="top">
   <div class="brand"><span class="mark" aria-hidden="true"></span><span class="brand-name">TOKEN RADAR</span></div>
-  <div class="top-meta"><span id="snap-date">Snapshot —</span><span>DefiLlama protocol index</span><span id="model-tag">radar-2 model</span></div>
+  <div class="top-meta"><span id="snap-date">Snapshot —</span><span>DefiLlama protocol index</span><span id="model-tag">radar-3 model</span></div>
 </header>
 
 <section class="lede">
@@ -25,26 +25,27 @@
 <main id="app" aria-busy="true"></main>
 
 <section class="panel method" id="method">
-  <h2>How the value is computed — model radar-2</h2>
-  <p class="formula">implied value = TVL &times; category multiple &times; growth &times; maturity &times; chains</p>
+  <h2>How the value is computed — model radar-3</h2>
+  <p class="formula">implied value = TVL &times; size multiple &times; growth &times; maturity &times; chains</p>
   <ul>
-    <li><b>Category multiple.</b> The market's own price for this kind of protocol, from the live-token protocols in the <i>same category</i> in this same snapshot. It is a shrinkage estimate, not a cutoff: a category with n live comparables is priced at (n / 5) &times; its own median market-cap / TVL + (1 &minus; n / 5) &times; the overall live-token median, with n capped at 5. A category with 5 or more comparables is priced by its own median alone; a category with 1 to 4 keeps a real share of its own price instead of being thrown away; a category with none is priced at the market average, never at a guess. The multiple is clamped to 0.05–0.60. In this snapshot 26 of the board's 34 categories hold 1 to 4 live comparables — under the old 5-or-nothing rule they were all priced at one flat number, including the whole top of the board.</li>
+    <li><b>Size multiple.</b> The market's own price for a protocol of this size, from the live-token protocols in this same snapshot — fitted, not assumed. Ordinary least squares on log(market cap) against log(TVL) over the 119 live-token protocols with a positive market cap (not a CEX) gives log(market cap) = 7.79 + 0.47 &times; log(TVL), so a row's multiple is e<sup>7.79</sup> &times; TVL<sup>−0.53</sup>: about x0.70 at $5M of TVL, about x0.025 at $2.75B. The slope is well below 1, so the market pays less per dollar of TVL as a protocol grows, and a flat multiple — one number for every row — is the wrong price at both ends of the board. Fourteen live-token protocols carry a market cap of 0 or −1 in the snapshot and cannot enter a log fit; they are excluded from the fit, not from the Live view.</li>
+    <li><b>Held-out tests — every term kept only if it beats the flat control twice.</b> Leave-one-out over the 119 comparables: the curve with its growth, maturity and chain adjustments scores a median error of x3.31 (32.8% within 2x) against x4.94 (30.3%) for the flat multiple. Walk-forward, fitting on protocols listed before 28 Feb 2024 and testing on later ones: x3.04 (34.1%) against x4.96 (25.0%). A second walk-forward split (60/40 by listing date): x2.59 (31.4%) against x4.85 (25.7%). The bare curve alone scores x3.36 / x2.79 / x2.20 on the same three tests, so the small adjustments neither drive nor break the result. Two terms were tested and dropped: category offsets added to the curve lose on every test (leave-one-out x3.92, walk-forward x3.45), and a shuffled-category placebo scores x6.00 — the category signal is not there, the size signal is.</li>
     <li><b>Growth.</b> 1 + (7-day TVL change, clamped to −60%…+120%) / 100 &times; 0.5. No 7-day figure counts as 0%.</li>
     <li><b>Maturity.</b> 0.6 + min(age in days, 1095) / 1095 &times; 0.4. Age is the time from first listing to the snapshot date; an unknown listing date counts as 365 days. A protocol that has run longer with no token scores higher.</li>
     <li><b>Chains.</b> 1 + 0.10 &times; (1 − 1 / chains). One chain scores 1.00; many chains approach 1.10.</li>
     <li><b>Farm plans.</b> Every step of a protocol's six-step plan is derived from its own record, never copied from a template: the wallet step names its first chain and that chain's gas token, the weekly step is the recurring action of its own category (collect fees on a DEX, roll the hedge on a perpetual, restake rewards on a staking protocol), the hold step names its age and size, the claim step names where its kind of protocol pays out, and the log step names what its kind of position has to track.</li>
   </ul>
   <p class="note" id="method-stats"></p>
-  <div id="cat-table"></div>
+  <div id="curve-table"></div>
   <p class="note">One function scores every row from the snapshot's own figures — no protocol name is special-cased and no row is hand-picked. “Records no token” means DefiLlama's record carries no market cap, no CoinGecko id and no symbol; it is the record, not proof a token does not exist. Protocols whose token already trades are set aside in the Live view with their market caps, never mixed into the ranked board. Of the 758 protocols in the snapshot, 342 record no token; 144 of those are set aside by the ranking rules, in order — 128 in bridged, staked or exchange categories, 11 versioned pool names and 5 wrapped or staked products — leaving the 198 ranked below. The other 416 already carry a token in the record; the 24 largest by market cap are shown in the Live view. Implied value is this entry's own estimate, not a price and not a prediction that a token will launch.</p>
 </section>
 
 <section class="panel method" id="checks">
   <h2>Checks — the board proves its own arithmetic</h2>
-  <p>Two checks run on the snapshot's own figures at build time, and the first runs again live in your browser below. They are robustness checks, not accuracy claims: the snapshot is one frozen point in time, so no backtest against later market caps can be run from it, and none is claimed here.</p>
+  <p>Two checks run on the snapshot's own figures at build time, and the first runs again live in your browser below. They are robustness checks on the board's arithmetic and order, not accuracy claims about the model: the value model's accuracy is tested separately, in the method section above, on the live-token protocols inside this same snapshot — no later market caps exist to backtest against, and none are claimed.</p>
   <ul>
     <li><b>Every row recomputed.</b> Each row's implied value is recomputed from the multipliers the row stores — the same arithmetic the detail view shows — and must match board.json exactly.</li>
-    <li><b>Order under wobble.</b> The board is rebuilt four times with every protocol's TVL moved 10% up or down and its 7-day change moved 5 points either way. A board whose top flips on small moves in one figure is not a ranking; a board that keeps its top rows through the wobble is one.</li>
+    <li><b>Order under wobble.</b> The board is rebuilt four times with every protocol's TVL moved 10% up or down and its 7-day change moved 5 points either way. The size curve is refitted on each rebuild, so the check covers the whole pipeline, not just the sort. A board whose top flips on small moves in one figure is not a ranking; a board that keeps its top rows through the wobble is one.</li>
   </ul>
   <p class="note" id="checks-line"></p>
   <div id="checks-table"></div>
