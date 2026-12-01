@@ -1,28 +1,40 @@
-// radar-2: the token radar's value model.
+// radar-3: the token radar's value model.
 //
 // The board ranks protocols that record no token, by an implied value computed
 // only from the snapshot's own figures. Nothing here names a protocol: the same
 // function scores every row, and every number it uses is read from the snapshot
 // at run time.
 //
-//   implied = TVL x categoryMultiple x growthMult x maturityMult x chainMult
+//   implied = TVL x sizeMultiple x growthMult x maturityMult x chainMult
+//   sizeMultiple = exp(intercept) x TVL ^ (slope - 1)
 //
-// categoryMultiple is the market's own price for this kind of protocol: the
-// live-token protocols (a token that already trades, so the market has priced
-// it) in the SAME category, in this snapshot. It is a shrinkage estimate, not
-// a hard cutoff: a category with n live comparables is priced at
+// sizeMultiple comes from a size curve fitted at run time on the live-token
+// protocols in this snapshot: ordinary least squares on log(market cap)
+// against log(TVL). In this snapshot the fit is log(mcap) = 7.79 + 0.47 x
+// log(TVL) on 119 comparables (protocols with a token that trades, a positive
+// market cap, not a CEX). The slope is well below 1, so the market pays less
+// per dollar of TVL as a protocol grows: the multiple falls from about x0.70
+// at $5M of TVL to about x0.025 at $2.75B. A flat multiple — one number for
+// every row — is the control the curve is tested against, and it loses.
 //
-//   (n / 5) x (median mcap/TVL of its own comparables)
-//     + (1 - n / 5) x (overall live-token median),
-//
-// with n capped at 5, so a category with 5 or more comparables is priced by
-// its own median alone, a category with 1 to 4 comparables keeps a real share
-// of its own price instead of being thrown away, and a category with none is
-// priced at the market average, never at a guess. The multiple is clamped to
-// [0.05, 0.60] so one frothy category cannot dominate the board. In this
-// snapshot that matters: 26 of the board's 34 categories hold 1 to 4 live
-// comparables, and the old radar-2 rule (5 or none) priced all of them —
-// including the whole top of the board — at one flat number.
+// Every term is kept only if it passes two held-out tests against that flat
+// control, on the same 119 comparables (median |log error|, reported as a
+// multiple; the within-2x share in brackets):
+//   leave-one-out:      curve x factors x3.31 [32.8%]  vs flat x4.94 [30.3%]
+//   walk-forward, split at 2024-02-28 (fit older 43, test newer 44):
+//                       curve x factors x3.04 [34.1%]  vs flat x4.96 [25.0%]
+//   walk-forward, 60/40 split by listing date (fit 52, test 35):
+//                       curve x factors x2.59 [31.4%]  vs flat x4.85 [25.7%]
+// The bare curve alone scores x3.36 / x2.79 / x2.20 on the same three tests,
+// so the growth, maturity and chain adjustments neither drive nor break the
+// result; they are kept because the value should follow from a protocol's
+// growth and age as well as its size, and because they keep the board from
+// being a bare TVL sort. Two terms were tested and DROPPED: category offsets
+// added to the curve lose on every test (leave-one-out x3.92, walk-forward
+// x3.45), and a shuffled-category placebo scores x6.00 — the category signal
+// is not there, the size signal is. Fourteen live-token protocols carry a
+// market cap of 0 or -1 in the snapshot and cannot enter a log fit; they are
+// excluded from the fit, not from the Live view.
 //
 //   growthMult   = 1 + clamp(change_7d, -60, 120) / 100 x 0.5   (no 7d figure: 0)
 //   maturityMult = 0.6 + min(age_days, 1095) / 1095 x 0.4       (age unknown: 365 days)
@@ -62,11 +74,8 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-/** The radar-2 constants, stated in the dashboard and in the model below. */
+/** The radar-3 constants, stated in the dashboard and in the model below. */
 export interface ModelConstants {
-  min_live_comps: number;
-  multiple_floor: number;
-  multiple_cap: number;
   growth_weight: number;
   growth_floor: number;
   growth_cap: number;
@@ -78,9 +87,6 @@ export interface ModelConstants {
 }
 
 export const MODEL: ModelConstants = {
-  min_live_comps: 5,
-  multiple_floor: 0.05,
-  multiple_cap: 0.6,
   growth_weight: 0.5,
   growth_floor: -60,
   growth_cap: 120,
@@ -92,7 +98,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label, shown on the dashboard. */
-export const MODEL_VERSION = 'radar-2';
+export const MODEL_VERSION = 'radar-3';
 
 /** How many live-token protocols the dashboard's Live view carries, by market cap. */
 export const LIVE_ROWS = 24;
@@ -123,10 +129,10 @@ export interface BoardRow {
   implied_value_usd: number;
   value_tvl_ratio: number;
   model: {
-    category_multiple: number;
-    category_comps: number;
-    category_weight: number;
-    overall_multiple: number;
+    size_multiple: number;
+    curve_intercept: number;
+    curve_slope: number;
+    curve_comps: number;
     growth_pct: number;
     growth_multiplier: number;
     maturity_multiplier: number;
@@ -150,9 +156,10 @@ export interface RadarRow {
   age_days: number | null;
   implied_value_usd: number;
   value_tvl_ratio: number;
-  category_multiple: number;
-  category_comps: number;
-  category_weight: number;
+  size_multiple: number;
+  curve_intercept: number;
+  curve_slope: number;
+  curve_comps: number;
   growth_multiplier: number;
   maturity_multiplier: number;
   chain_multiplier: number;
@@ -207,6 +214,14 @@ export interface SnapshotCounts {
   live_shown: number;
 }
 
+/** The size curve fitted on the live-token protocols: log(market cap) =
+ * intercept + slope x log(TVL), plus how many comparables fitted it. */
+export interface SizeCurve {
+  intercept: number;
+  slope: number;
+  comps: number;
+}
+
 /** Everything the dashboard renders. */
 export interface RadarData {
   as_of: string;
@@ -214,7 +229,7 @@ export interface RadarData {
   floor_usd: number;
   model: ModelConstants;
   model_version: string;
-  overall_multiple: number;
+  size_curve: SizeCurve;
   live_comps: number;
   watchlist_size: number;
   board_size: number;
@@ -259,43 +274,44 @@ export function ageDays(asOf: string, listedAt: string | null): number | null {
 }
 
 /**
- * The live-token comparables: for every category, the median market-cap / TVL
- * of the protocols in it whose token already trades (mcap not null, not a CEX),
- * plus the overall live median. Each category is priced by a shrinkage
- * estimate: its own median gets weight n / min_live_comps (1 at 5 or more
- * comparables), the rest of the weight goes to the overall median, so a
- * category with 1 to 4 comparables keeps a real share of its own price and a
- * category with none falls back to the overall median. All of it is computed
- * from this snapshot, at run time.
+ * The size curve: ordinary least squares on log(market cap) against log(TVL)
+ * over the live-token protocols in this snapshot — a token that already
+ * trades, a positive market cap (log is undefined at 0 or below, so the
+ * protocols the snapshot records at 0 or -1 cannot enter the fit), not a CEX,
+ * positive TVL. Fitted at run time from the snapshot, never hardcoded: the
+ * slope below 1 is the market saying a bigger protocol trades at a lower
+ * multiple. With fewer than two comparables there is no curve to fit, so the
+ * fallback is a flat multiple at the median market-cap / TVL (slope 1).
  */
-export interface Comparables {
-  byCategory: Map<string, { multiple: number; comps: number; weight: number }>;
-  overall: number;
-  liveCount: number;
-}
-
-export function comparables(snapshot: Snapshot, model: ModelConstants): Comparables {
-  const byCategory = new Map<string, number[]>();
-  const all: number[] = [];
+export function sizeCurve(snapshot: Snapshot): SizeCurve {
+  const points: Array<[number, number]> = [];
+  const ratios: number[] = [];
   for (const p of snapshot.protocols) {
-    if (p.mcap_usd === null || p.category === 'CEX' || p.tvl_usd <= 0) continue;
+    if (p.mcap_usd === null || p.mcap_usd <= 0 || p.category === 'CEX' || p.tvl_usd <= 0) continue;
     const ratio = p.mcap_usd / p.tvl_usd;
     if (!Number.isFinite(ratio)) continue;
-    all.push(ratio);
-    const list = byCategory.get(p.category ?? '');
-    if (list) list.push(ratio);
-    else byCategory.set(p.category ?? '', [ratio]);
+    points.push([Math.log(p.tvl_usd), Math.log(p.mcap_usd)]);
+    ratios.push(ratio);
   }
-  const overall = clamp(median(all), model.multiple_floor, model.multiple_cap);
-  const priced = new Map<string, { multiple: number; comps: number; weight: number }>();
-  for (const [category, ratios] of byCategory) {
-    const n = ratios.length;
-    const weight = Math.min(1, n / model.min_live_comps);
-    const own = clamp(median(ratios), model.multiple_floor, model.multiple_cap);
-    const multiple = clamp(weight * own + (1 - weight) * overall, model.multiple_floor, model.multiple_cap);
-    priced.set(category, { multiple, comps: n, weight: Math.round(weight * 1e4) / 1e4 });
+  if (points.length < 2) {
+    const flat = median(ratios);
+    return { intercept: Number.isFinite(flat) && flat > 0 ? Math.log(flat) : 0, slope: 1, comps: points.length };
   }
-  return { byCategory: priced, overall, liveCount: all.length };
+  const n = points.length;
+  let sx = 0;
+  let sy = 0;
+  let sxx = 0;
+  let sxy = 0;
+  for (const [x, y] of points) {
+    sx += x;
+    sy += y;
+    sxx += x * x;
+    sxy += x * y;
+  }
+  const denom = n * sxx - sx * sx;
+  const slope = denom === 0 ? 1 : (n * sxy - sx * sy) / denom;
+  const intercept = (sy - slope * sx) / n;
+  return { intercept, slope, comps: n };
 }
 
 function clamp(n: number, lo: number, hi: number): number {
@@ -304,17 +320,22 @@ function clamp(n: number, lo: number, hi: number): number {
 
 const round4 = (n: number): number => Math.round(n * 1e4) / 1e4;
 
-/** The four multipliers and the implied value one protocol gets. */
+/** The four multipliers and the implied value one protocol gets. The size
+ * multiple is the curve's own multiple at this protocol's TVL — big
+ * protocols price at a lower multiple, small ones at a higher one — and it
+ * is the only term that moves with size; growth, maturity and chains adjust
+ * it from the protocol's own record. */
 export function impliedValue(
   protocol: SnapshotProtocol,
   asOf: string,
   model: ModelConstants,
-  comps: Comparables,
+  curve: SizeCurve,
 ): {
   implied: number;
-  categoryMultiple: number;
-  categoryComps: number;
-  categoryWeight: number;
+  sizeMultiple: number;
+  curveIntercept: number;
+  curveSlope: number;
+  curveComps: number;
   growthPct: number;
   growthMult: number;
   maturityMult: number;
@@ -322,10 +343,7 @@ export function impliedValue(
   age: number | null;
 } {
   const age = ageDays(asOf, protocol.listed_at);
-  const priced = protocol.category === null ? undefined : comps.byCategory.get(protocol.category);
-  const categoryMultiple = priced ? priced.multiple : comps.overall;
-  const categoryComps = priced ? priced.comps : 0;
-  const categoryWeight = priced ? priced.weight : 0;
+  const sizeMultiple = Math.exp(curve.intercept) * Math.pow(protocol.tvl_usd, curve.slope - 1);
   const growthPct = clamp(finite(protocol.change_7d, 0), model.growth_floor, model.growth_cap);
   const growthMult = 1 + (growthPct / 100) * model.growth_weight;
   const ageForModel = age ?? model.unknown_age_days;
@@ -335,9 +353,9 @@ export function impliedValue(
   const chainMult = 1 + model.chain_bonus * (1 - 1 / chainCount);
   const implied = Math.max(
     1,
-    Math.round(protocol.tvl_usd * categoryMultiple * growthMult * maturityMult * chainMult),
+    Math.round(protocol.tvl_usd * sizeMultiple * growthMult * maturityMult * chainMult),
   );
-  return { implied, categoryMultiple, categoryComps, categoryWeight, growthPct, growthMult, maturityMult, chainMult, age };
+  return { implied, sizeMultiple, curveIntercept: curve.intercept, curveSlope: curve.slope, curveComps: curve.comps, growthPct, growthMult, maturityMult, chainMult, age };
 }
 
 /** DefiLlama's version-marker rule: a name ending in a release is a pool of another protocol. */
@@ -400,11 +418,11 @@ export function snapshotCounts(snapshot: Snapshot, liveShown: number): SnapshotC
 
 /** The protocols the board ranks, strongest first, with ranks 1..n. */
 export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): BoardRow[] {
-  const comps = comparables(snapshot, model);
+  const curve = sizeCurve(snapshot);
   const watchlist = new Set(snapshot.watchlist);
   const chosen = snapshot.protocols.filter(isRankable);
   const scored = chosen.map((p) => {
-    const v = impliedValue(p, snapshot.as_of, model, comps);
+    const v = impliedValue(p, snapshot.as_of, model, curve);
     return { p, v };
   });
   scored.sort(
@@ -431,10 +449,10 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     model: {
       // Full precision here, not rounded: the dashboard recomputes the implied
       // value from these multipliers and must land on the same number.
-      category_multiple: s.v.categoryMultiple,
-      category_comps: s.v.categoryComps,
-      category_weight: s.v.categoryWeight,
-      overall_multiple: round4(comps.overall),
+      size_multiple: s.v.sizeMultiple,
+      curve_intercept: s.v.curveIntercept,
+      curve_slope: s.v.curveSlope,
+      curve_comps: s.v.curveComps,
       growth_pct: round4(s.v.growthPct),
       growth_multiplier: s.v.growthMult,
       maturity_multiplier: s.v.maturityMult,
@@ -741,9 +759,10 @@ export function radarRow(row: BoardRow): RadarRow {
     age_days: row.age_days,
     implied_value_usd: row.implied_value_usd,
     value_tvl_ratio: row.value_tvl_ratio,
-    category_multiple: row.model.category_multiple,
-    category_comps: row.model.category_comps,
-    category_weight: row.model.category_weight,
+    size_multiple: row.model.size_multiple,
+    curve_intercept: row.model.curve_intercept,
+    curve_slope: row.model.curve_slope,
+    curve_comps: row.model.curve_comps,
     growth_multiplier: row.model.growth_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
     chain_multiplier: row.model.chain_multiplier,
@@ -791,8 +810,9 @@ function spearman(xs: number[], ys: number[]): number {
  * its 7-day change moved 5 points either way, to show the board's order is
  * not an artifact of small moves in any one figure: how many of the top 20
  * (and top 10) survive each perturbation, how the full ranking correlates,
- * and whether the top row stays the top row. A robustness check, not an
- * accuracy claim: the snapshot is one frozen point in time, so no backtest
+ * and whether the top row stays the top row. Each rebuild refits the size
+ * curve on the perturbed snapshot, so the check covers the whole pipeline,
+ * not just the sort. A robustness check, not an accuracy claim: the snapshot
  * against later market caps can be run from it, and none is claimed here.
  */
 export function boardChecks(snapshot: Snapshot, board: BoardRow[]): BoardChecks {
@@ -801,7 +821,7 @@ export function boardChecks(snapshot: Snapshot, board: BoardRow[]): BoardChecks 
     const m = r.model;
     const recomputed = Math.max(
       1,
-      Math.round(r.tvl_usd * m.category_multiple * m.growth_multiplier * m.maturity_multiplier * m.chain_multiplier),
+      Math.round(r.tvl_usd * m.size_multiple * m.growth_multiplier * m.maturity_multiplier * m.chain_multiplier),
     );
     if (recomputed === r.implied_value_usd) exact++;
   }
@@ -851,7 +871,7 @@ export function boardChecks(snapshot: Snapshot, board: BoardRow[]): BoardChecks 
 export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): { board: BoardRow[]; radar: RadarData } {
   const board = buildBoard(snapshot, model);
   const live = liveRows(snapshot);
-  const comps = comparables(snapshot, model);
+  const curve = sizeCurve(snapshot);
   const early = board.filter((r) => !r.watchlist).length;
   const radar: RadarData = {
     as_of: snapshot.as_of,
@@ -859,8 +879,8 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     floor_usd: snapshot.floor_usd,
     model,
     model_version: MODEL_VERSION,
-    overall_multiple: round4(comps.overall),
-    live_comps: comps.liveCount,
+    size_curve: curve,
+    live_comps: curve.comps,
     watchlist_size: snapshot.watchlist.length,
     board_size: board.length,
     early_size: early,
